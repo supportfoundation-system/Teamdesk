@@ -1,6 +1,6 @@
 /* Team Desk service worker · ให้ติดตั้งเป็นแอปและเปิดหน้าได้เร็ว
    ข้อมูลงานทั้งหมดดึงสดจาก Supabase เสมอ (ไม่เก็บแคช) */
-const CACHE = 'td-shell-v4';
+const CACHE = 'td-shell-v5';
 const SHELL = ['./', './index.html', './config.js', './desk-suite.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './car-icon-192.png', './hr-icon-192.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
