@@ -373,6 +373,7 @@ table.t tr.rp-alt td{background:var(--surface-2)}table.t tr.rp-tot td{background
 .rmprev{margin-top:10px;padding:9px 12px;border-radius:12px;background:color-mix(in srgb,#fef3c7 60%,var(--surface));color:#92400e;font-size:13px}[data-theme=dark] .rmprev{background:color-mix(in srgb,#f59e0b 14%,var(--surface));color:#fcd34d}
 @media (max-width:860px){#rmPop{left:10px;right:10px;width:auto;bottom:calc(var(--tabbar-h,64px) + 18px + env(safe-area-inset-bottom));max-height:calc(100dvh - var(--tabbar-h,64px) - 90px)}.top .rmbell{display:none}}
 @media print{#rmPop,.rmbell,.rmtb{display:none!important}}
+.syncbtn{display:inline-flex;align-items:center;gap:6px;cursor:pointer}.syncbtn .synct{font-size:12.5px;font-variant-numeric:tabular-nums;opacity:.8}.syncbtn.busy svg{animation:syncspin 1s linear infinite}@keyframes syncspin{to{transform:rotate(360deg)}}@media (max-width:640px){.syncbtn .synct{display:none}}
 </style>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script src="config.js"></script>
@@ -417,6 +418,25 @@ async function load(k) {
   for (;;) { const { data, error } = await sb.from(TABLES[k][0]).select('*').order(TABLES[k][1], { ascending: true }).order('id').range(from, from + 999); if (error) { toast('โหลดข้อมูลไม่สำเร็จ: ' + error.message, true); break; } all = all.concat(data || []); if (!data || data.length < 1000) break; from += 1000; }
   S.d[k] = all;
 }
+// ซิงค์แบบประหยัด egress: ไม่ใช้ realtime → โหลดใหม่ทุก 4 ชม. (เฉพาะตอนเปิดหน้าจออยู่) · หลังบันทึกของตัวเองโหลดเฉพาะตารางที่แก้ · กดปุ่มซิงค์เองได้
+const SYNC = { EVERY: 4 * 36e5, last: Date.now(), busy: false, run: null };
+function lightSync(sb, onChg, rpcMap, full) {
+  const wrap = (b, tbs) => { if (!b || typeof b.then !== 'function' || !tbs || !tbs.length) return b; const ot = b.then.bind(b); b.then = (ok, no) => ot(r => { if (r && !r.error) tbs.forEach(onChg); return r; }).then(ok, no); return b; };
+  const of = sb.from.bind(sb);
+  sb.from = t => { const q = of(t); ['insert', 'update', 'upsert', 'delete'].forEach(m => { const o = q[m]; if (typeof o === 'function') q[m] = (...a) => wrap(o.apply(q, a), [t]); }); return q; };
+  const orpc = sb.rpc.bind(sb);
+  sb.rpc = (n, ...a) => wrap(orpc(n, ...a), rpcMap[n] || []);          // RPC อ่านอย่างเดียว (ไม่อยู่ใน rpcMap) ไม่โหลดซ้ำ
+  const paint = () => document.querySelectorAll('.syncbtn').forEach(b => { b.classList.toggle('busy', SYNC.busy); b.title = syncTip(); const s = b.querySelector('.synct'); if (s) s.textContent = syncHM(); });
+  SYNC.run = async () => { if (SYNC.busy) return; SYNC.busy = true; paint(); try { await full(); SYNC.last = Date.now(); } finally { SYNC.busy = false; paint(); } };
+  SYNC.paint = paint;
+  setInterval(() => { if (!document.hidden && Date.now() - SYNC.last >= SYNC.EVERY) SYNC.run(); }, 5 * 60e3);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - SYNC.last >= SYNC.EVERY) SYNC.run(); });
+  paint();
+}
+const syncHM = () => { if (SYNC.busy) return 'กำลังซิงค์'; const t = new Date(SYNC.last); return String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); };
+const syncTip = () => SYNC.busy ? 'กำลังซิงค์ข้อมูล…' : 'ซิงค์ข้อมูลล่าสุด ' + syncHM() + ' น. · ระบบซิงค์เองทุก 4 ชั่วโมง · กดเพื่อซิงค์ตอนนี้';
+const syncBtn = cls => '<button class="' + cls + ' syncbtn' + (SYNC.busy ? ' busy' : '') + '" title="' + syncTip() + '" type="button" onclick="SYNC.run()" aria-label="ซิงค์ข้อมูล"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></svg><span class="synct">' + syncHM() + '</span></button>';
+window.SYNC = SYNC;
 const loadAll = () => Promise.all([...Object.keys(TABLES).map(load), sb.rpc('td_ext_ready').then(r => { S.extReady = !r.error && !!r.data; }, () => { S.extReady = false; })]);
 const ROLE_TH = { admin: 'ผู้ดูแลระบบ', office: 'หัวหน้าสำนักงาน', division: 'หัวหน้ากอง', head: 'หัวหน้าแผนก', staff: 'เจ้าหน้าที่' };
 const isAdmin = () => S.me && S.me.role === 'admin';
@@ -532,10 +552,12 @@ async function start() {
   if (!sc.some(d => d.id === S.dept)) S.dept = (sc[0] || {}).id || null;
   if (isLeader()) S.view = 'org';
   render();
-  sb.channel('td').on('postgres_changes', { event: '*', schema: 'public' }, p => {
-    const k = Object.keys(TABLES).find(x => TABLES[x][0] === p.table); if (!k) return;
+  const onChg = tb => {
+    const k = Object.keys(TABLES).find(x => TABLES[x][0] === tb); if (!k) return;
     clearTimeout(start['t' + k]); start['t' + k] = setTimeout(async () => { await load(k); render(true); if (S.dlg && S.dlg.type === 'task') { const n = $('t_note'), nv = n ? n.value : '', pv = $('t_prog') ? $('t_prog').value : null; openTask(S.dlg.id, true); if (nv && $('t_note')) $('t_note').value = nv; if (pv != null && $('t_prog') && $('t_prog').value !== pv) $('t_prog').value = pv; } }, 400);
-  }).subscribe();
+  };
+  const M = 'td_members', T_ = 'td_tasks';
+  lightSync(sb, onChg, { td_bulk_members: [M], td_create_member: [M], td_delete_member: [M], td_set_active: [M], td_set_avatar: [M], td_set_password: [], td_create_leader: [M], td_create_dept: ['td_depts'], td_create_division: ['td_divisions'], td_forward: [T_, 'td_updates'], td_ext_assign: [T_, 'td_updates'], td_ext_link: ['td_depts', M], td_ext_unlink: ['td_depts', M, T_] }, async () => { await Promise.all([loadAll(), rmLoad()]); publishUser(); render(true); rmCheck(); });
   setTimeout(rmCheck, 1500); setInterval(rmCheck, 60000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) rmCheck(); });
 }
@@ -613,8 +635,8 @@ function render(keepScroll) {
     '<div class="me"><button class="avbtn" title="เปลี่ยนรูปโปรไฟล์" onclick="TD.avatar(\'' + S.me.id + '\')">' + av(S.me, 40) + '</button><div style="min-width:0;flex:1"><div class="nm">' + esc(S.me.nickname) + '</div><div class="rl">' + ROLE_TH[S.me.role] + (isDiv() && divBy(S.me.division_id) ? ' ' + esc(divBy(S.me.division_id).name.replace(/^กอง/, '')) : '') + ' · ' + esc(S.me.username) + '</div><button class="lnk" onclick="TD.rmSet()">🔔 การแจ้งเตือน</button> · <button class="lnk" onclick="TD.pwSelf()">เปลี่ยนรหัสผ่าน</button> · <button class="lnk" onclick="TD.logout()">ออกจากระบบ</button></div></div>' +
     '<div class="side-tools"><button data-themebtn="txt" onclick="TD.theme()">' + ico(th === 'dark' ? 'sun' : 'moon') + (th === 'dark' ? 'โหมดสว่าง' : 'โหมดมืด') + '</button>' + (standalone() ? '' : '<button onclick="TD.install()">' + ico('install') + 'ติดตั้งแอป</button>') + '</div></aside>' +
     '<div class="scrim" onclick="TD.side(false)"></div>' +
-    '<main class="main"><header class="appbar"><button class="icon-btn" onclick="TD.side(true)" aria-label="เมนู">' + ico('menu') + '</button><div class="ttl">' + VIEWS[S.view][0] + '<small>' + esc(subTxt) + '</small></div><span class="clk-s" id="ck_s">' + clockT().slice(0, 5) + '</span>' + rmBell() + '<button class="icon-btn" data-themebtn onclick="TD.theme()" aria-label="สลับโหมดสว่าง/มืด">' + ico(th === 'dark' ? 'sun' : 'moon') + '</button></header>' +
-    '<div class="top"><div><h1>' + VIEWS[S.view][0] + '</h1><div class="sub">' + esc(subTxt) + '</div></div><div class="top-r"><div class="clock"><span class="cd" id="ck_d">' + clockD() + '</span><span class="ct" id="ck_t">' + clockT() + '</span>' + rmBell() + '<button class="icon-btn" data-themebtn onclick="TD.theme()" title="สลับโหมดสว่าง/มืด">' + ico(th === 'dark' ? 'sun' : 'moon') + '</button></div><div class="acts">' + topActs() + '</div></div></div>' +
+    '<main class="main"><header class="appbar"><button class="icon-btn" onclick="TD.side(true)" aria-label="เมนู">' + ico('menu') + '</button><div class="ttl">' + VIEWS[S.view][0] + '<small>' + esc(subTxt) + '</small></div><span class="clk-s" id="ck_s">' + clockT().slice(0, 5) + '</span>' + rmBell() + syncBtn('icon-btn') + '<button class="icon-btn" data-themebtn onclick="TD.theme()" aria-label="สลับโหมดสว่าง/มืด">' + ico(th === 'dark' ? 'sun' : 'moon') + '</button></header>' +
+    '<div class="top"><div><h1>' + VIEWS[S.view][0] + '</h1><div class="sub">' + esc(subTxt) + '</div></div><div class="top-r"><div class="clock"><span class="cd" id="ck_d">' + clockD() + '</span><span class="ct" id="ck_t">' + clockT() + '</span>' + rmBell() + syncBtn('icon-btn') + '<button class="icon-btn" data-themebtn onclick="TD.theme()" title="สลับโหมดสว่าง/มืด">' + ico(th === 'dark' ? 'sun' : 'moon') + '</button></div><div class="acts">' + topActs() + '</div></div></div>' +
     (S.dept && isExt() && S.view !== 'org' && S.view !== 'teamall' && S.view !== 'structure' && S.view !== 'docs' ? extBanner() : '') + V[S.view]() + '</main>' +
     '<nav class="tabbar">' + tabs + '</nav></div>';
   if (keepScroll) window.scrollTo(0, y);
