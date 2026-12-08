@@ -12,6 +12,8 @@ window.TD_CONFIG = {
 /* Desk Suite · เชื่อมแอปในชุด (แท็บจองรถ การ์ดสถานะรถ แผ่นสลับแอป และระบบเงินยืมทดรองจ่าย) */
 window.DESK_SUITE = {
   APP: "team",
+  // ระบบจองรถ: false = ซ่อนปุ่ม/แท็บ/การ์ดจองรถทั้งหมด (ระบบยังอยู่ ใช้แยกต่างหาก) · true = เปิดกลับ
+  CAR_ENABLED: false,
   // ลิงก์เว็บแอประบบจองรถ (Apps Script) รูปแบบ https://script.google.com/macros/s/…/exec
   CAR_APP_URL: "https://script.google.com/macros/s/AKfycbxKdI8U4pPNWEaTd3vGlCZgl3fUw0drBNZxmtDwCRLzmpy7oUl4RnpvlioJxIB8v3TMAQ/exec",
   // ลิงก์ HR Desk (เว้นว่างได้ ถ้าว่างจะไม่แสดงในแผ่นสลับแอป)
